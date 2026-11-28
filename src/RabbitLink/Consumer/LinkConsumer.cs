@@ -359,6 +359,8 @@ namespace RabbitLink.Consumer
 
         private async Task ConsumerOnReceivedAsync(object sender, BasicDeliverEventArgs @event)
         {
+            var token = _consumerCancellationTokenSource.Token;
+
             try
             {
                 var props = new LinkMessageProperties();
@@ -367,11 +369,14 @@ namespace RabbitLink.Consumer
                 var receiveProps = new LinkReceiveProperties(@event.Redelivered, @event.Exchange, @event.RoutingKey, _queue.Name,
                     props.AppId == _appId);
 
-                var token = _consumerCancellationTokenSource.Token;
-
                 var msg = new LinkConsumedMessage<byte[]>(@event.Body.ToArray(), props, receiveProps, token);
 
                await HandleMessageAsync(msg, @event.DeliveryTag);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                // Consumer stopped, delivery tag is no longer valid, broker will redeliver the message
+                _logger.Debug($"Consumer stopped, message {@event.DeliveryTag} will be redelivered");
             }
             catch (Exception ex)
             {
@@ -449,13 +454,16 @@ namespace RabbitLink.Consumer
         {
             _logger.Debug($"Cancelled: {string.Join(", ", @event.ConsumerTags)}");
             _consumerCancellationTokenSource?.Cancel();
-            _consumerCancellationTokenSource?.Dispose();
 
             return Task.CompletedTask;
         }
 
         private void Stop(IModel model)
         {
+            // Nobody reads the action queue anymore: release handlers waiting to put their ack,
+            // otherwise they block the consumer dispatch and the connection can't be closed
+            _consumerCancellationTokenSource?.Cancel();
+
             if (_consumer != null)
             {
                 try
