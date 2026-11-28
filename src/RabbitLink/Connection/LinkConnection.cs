@@ -22,6 +22,8 @@ namespace RabbitLink.Connection
     {
         #region Fields
 
+        private const int MaxModelTimeouts = 5;
+
         private readonly LinkConfiguration _configuration;
         private readonly ILinkConnectionFactory _connectionFactory;
 
@@ -326,6 +328,8 @@ namespace RabbitLink.Connection
             using (var cts =
                 CancellationTokenSource.CreateLinkedTokenSource(_disposeCancellation, _connectionActiveCts.Token))
             {
+                var modelTimeouts = 0;
+
                 try
                 {
                     while (true)
@@ -344,6 +348,13 @@ namespace RabbitLink.Connection
                         try
                         {
                             item.TrySetResult(item.Value(_connection));
+                        }
+                        catch (TimeoutException ex) when (_connection.IsOpen && ++modelTimeouts < MaxModelTimeouts)
+                        {
+                            // Broker is slow but connection is alive: fail only this channel, it retries by itself.
+                            // Timed out channels stay open on broker until reconnect, so limit them per connection
+                            _logger.Warning($"Cannot create model ({modelTimeouts}/{MaxModelTimeouts}), connection kept: {ex.Message}");
+                            item.TrySetException(ex);
                         }
                         catch (Exception ex)
                         {
